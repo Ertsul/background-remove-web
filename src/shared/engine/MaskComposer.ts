@@ -19,10 +19,10 @@ export class MaskComposer {
 
     const bitmap = await this.toBitmap(source);
     try {
-      let processedMask = mask;
+      let processedMask = this.keepOnlyLargestObject(mask, maskWidth, maskHeight);
       
       if (antialias && featherRadius > 0) {
-        processedMask = this.applyGaussianFeather(mask, maskWidth, maskHeight, featherRadius);
+        processedMask = this.applyGaussianFeather(processedMask, maskWidth, maskHeight, featherRadius);
       }
 
       const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
@@ -83,6 +83,84 @@ export class MaskComposer {
     const v0 = v00 * (1 - fx) + v10 * fx;
     const v1 = v01 * (1 - fx) + v11 * fx;
     return v0 * (1 - fy) + v1 * fy;
+  }
+
+  private keepOnlyLargestObject(mask: Float32Array, width: number, height: number): Float32Array {
+    const binaryMask = new Uint8Array(mask.length);
+    for (let i = 0; i < mask.length; i++) {
+      binaryMask[i] = mask[i] > 0.25 ? 1 : 0;
+    }
+    
+    const largestRegionMask = this.findLargestRegion(binaryMask, width, height);
+    
+    const result = new Float32Array(mask.length);
+    for (let i = 0; i < mask.length; i++) {
+      if (largestRegionMask[i]) {
+        const val = mask[i];
+        if (val < 0.1) {
+          result[i] = 0;
+        } else if (val > 0.9) {
+          result[i] = 1;
+        } else {
+          result[i] = val;
+        }
+      } else {
+        result[i] = 0;
+      }
+    }
+    
+    return result;
+  }
+
+  private findLargestRegion(binaryMask: Uint8Array, width: number, height: number): Uint8Array {
+    const visited = new Uint8Array(binaryMask.length);
+    const result = new Uint8Array(binaryMask.length);
+    let maxSize = 0;
+    let bestRegion: number[] = [];
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = y * width + x;
+        if (binaryMask[idx] === 1 && !visited[idx]) {
+          const region: number[] = [];
+          const stack: number[] = [idx];
+          
+          while (stack.length > 0) {
+            const current = stack.pop()!;
+            if (visited[current]) continue;
+            visited[current] = 1;
+            region.push(current);
+            
+            const cx = current % width;
+            const cy = Math.floor(current / width);
+            
+            const neighbors = [
+              cx > 0 ? current - 1 : -1,
+              cx < width - 1 ? current + 1 : -1,
+              cy > 0 ? current - width : -1,
+              cy < height - 1 ? current + width : -1
+            ];
+            
+            for (const n of neighbors) {
+              if (n >= 0 && binaryMask[n] === 1 && !visited[n]) {
+                stack.push(n);
+              }
+            }
+          }
+          
+          if (region.length > maxSize) {
+            maxSize = region.length;
+            bestRegion = region;
+          }
+        }
+      }
+    }
+    
+    for (const idx of bestRegion) {
+      result[idx] = 1;
+    }
+    
+    return result;
   }
 
   private createGaussianKernel(radius: number): Float32Array {
